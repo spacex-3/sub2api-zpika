@@ -2,6 +2,10 @@
 
 Based on upstream v0.2.28 (`aa5d53fe81509314f371d53e3b3aa6495ac88b00`).
 
+For complete Chinese request examples, SSE parsing, batch scheduling and upgrade
+notes, see [外部程序接入指南](external-integration.zh-CN.md) and the ready-to-send
+[candy request JSON](candy-request.json).
+
 `POST /api/v1/admin/accounts/:id/quality-probe` accepts administrator JWTs,
 admin keys, or scoped admin keys with the new `accounts.quality-probe`
 permission covering the selected account. Normal API keys cannot use it.

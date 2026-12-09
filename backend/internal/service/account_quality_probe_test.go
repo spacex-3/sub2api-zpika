@@ -263,3 +263,73 @@ func TestQualityProbeScopeAndValidation(t *testing.T) {
 	}
 	require.False(t, cache.leased)
 }
+
+func TestQualityProbeScopedAccountGroups(t *testing.T) {
+	svc, account, cache := qualityProbeFixture()
+	account.GroupIDs = []int64{7}
+	svc.httpUpstream = &qualityProbeUpstream{status: 200, stream: probeText + probeDone}
+	for _, tc := range []struct {
+		name       string
+		group      int64
+		permission string
+		status     int
+	}{
+		{"allowed", 7, "accounts.quality-probe", 200},
+		{"other group", 8, "accounts.quality-probe", 404},
+		{"wrong permission", 7, "accounts.read", 404},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, rec := newTestContext()
+			policy := adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{tc.permission}, GroupIDs: []int64{tc.group}, AccountTypes: []string{AccountTypeOAuth}, Platforms: []string{PlatformOpenAI}}}}
+			ctx.Request = ctx.Request.WithContext(adminaccess.WithPrincipal(ctx.Request.Context(), &adminaccess.Principal{Policy: policy}))
+			svc.QualityProbe(ctx, 42, QualityProbeInput{ModelID: "public-model", Prompt: "question", ReasoningEffort: "high"}, NewConcurrencyService(cache))
+			require.Equal(t, tc.status, rec.Code)
+			require.Zero(t, cache.slots)
+			require.False(t, cache.leased)
+		})
+	}
+}
+func TestQualityProbeConcurrentRequestsAndCancellation(t *testing.T) {
+	svc, account, cache := qualityProbeFixture()
+	concurrency := NewConcurrencyService(cache)
+	business, err := concurrency.AcquireAccountSlot(context.Background(), account.ID, 2)
+	require.NoError(t, err)
+	defer business.ReleaseFunc()
+	started := make(chan struct{})
+	finished := make(chan struct{})
+	svc.httpUpstream = &qualityProbeUpstream{err: context.Canceled, inspect: func(req *http.Request, _ string, _ int64) { close(started); <-req.Context().Done() }}
+	ctx, rec := newTestContext()
+	cancelCtx, cancel := context.WithCancel(ctx.Request.Context())
+	defer cancel()
+	ctx.Request = ctx.Request.WithContext(cancelCtx)
+	input := QualityProbeInput{ModelID: "public-model", Prompt: "question", ReasoningEffort: "high"}
+	go func() { defer close(finished); svc.QualityProbe(ctx, 42, input, concurrency) }()
+	<-started
+	second, secondRec := newTestContext()
+	svc.QualityProbe(second, 42, input, NewConcurrencyService(cache))
+	require.Equal(t, 409, secondRec.Code)
+	full, err := concurrency.AcquireAccountSlot(context.Background(), 42, 2)
+	require.NoError(t, err)
+	require.False(t, full.Acquired)
+	cancel()
+	<-finished
+	require.Contains(t, rec.Body.String(), `"category":"cancelled"`)
+	require.Equal(t, 1, cache.slots)
+	require.False(t, cache.leased)
+}
+func TestQualityProbeProxyAndIdentity(t *testing.T) {
+	svc, account, cache := qualityProbeFixture()
+	proxyID := int64(2)
+	account.ProxyID = &proxyID
+	account.Proxy = &Proxy{ID: 2, Protocol: "http", Host: "proxy.invalid", Port: 7890, Username: "private-user", Password: "private-password"}
+	account.Credentials["chatgpt_account_id"] = "selected-account"
+	svc.httpUpstream = &qualityProbeUpstream{status: 200, stream: probeText + probeDone, inspect: func(req *http.Request, proxy string, id int64) {
+		require.Equal(t, account.Proxy.URL(), proxy)
+		require.Equal(t, account.ID, id)
+		require.Equal(t, "selected-account", req.Header.Get("ChatGPT-Account-ID"))
+	}}
+	ctx, rec := newTestContext()
+	svc.QualityProbe(ctx, 42, QualityProbeInput{ModelID: "public-model", Prompt: "question", ReasoningEffort: "high"}, NewConcurrencyService(cache))
+	require.Contains(t, rec.Body.String(), `"complete":true`)
+	require.NotContains(t, rec.Body.String(), "private-")
+}

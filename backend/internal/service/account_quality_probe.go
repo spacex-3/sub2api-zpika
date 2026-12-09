@@ -126,6 +126,9 @@ func (s *AccountTestService) runQualityProbe(c *gin.Context, account *Account, i
 		event.RequestedModel = base.RequestedModel
 		event.MappedModel = base.MappedModel
 		event.ElapsedMS = time.Since(start).Milliseconds()
+		// Bound writes as well as upstream reads so a stalled client cannot
+		// hold reservations beyond the deadline.
+		_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(5 * time.Second))
 		data, _ := json.Marshal(event)
 		if _, err := c.Writer.Write(append(append([]byte("data: "), data...), '\n', '\n')); err != nil {
 			return false

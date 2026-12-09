@@ -8,7 +8,7 @@ permissions:
   packages: write
 concurrency:
   group: zpika-image-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   verify:
     runs-on: ubuntu-latest

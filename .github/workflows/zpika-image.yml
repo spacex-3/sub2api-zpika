@@ -1,0 +1,64 @@
+name: ZPIKA quality probe image
+on:
+  push:
+    branches: [zpika/account-quality-probe]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: zpika-image-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Format
+        working-directory: backend
+        run: |
+          test -z "$(gofmt -l internal/service/account_quality_probe*.go internal/service/quality_probe_slot.go internal/repository/quality_probe_lease*.go internal/handler/admin/account_quality_probe*.go)"
+      - name: Focused race regression tests
+        working-directory: backend
+        run: >-
+          go test -tags=unit -race -count=1
+          ./internal/service ./internal/handler/admin ./internal/repository ./internal/server/middleware ./internal/pkg/adminaccess
+          -run 'QualityProbe|AccountTestService|AcquireAccountSlot|RecoverAccountAfterSuccessfulTest|ScopedAdmin|AdminAuth'
+      - name: Vet
+        working-directory: backend
+        run: go vet -tags=unit ./internal/service ./internal/handler/admin ./internal/repository ./internal/server/middleware ./internal/pkg/adminaccess
+      - name: Build server
+        working-directory: backend
+        run: go build ./cmd/server
+  image:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ghcr.io/spacex-3/sub2api-zpika:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/spacex-3/sub2api-zpika
+            org.opencontainers.image.revision=${{ github.sha }}
+          build-args: |
+            VERSION=0.2.28-zpika
+            COMMIT=${{ github.sha }}
+            GOPROXY=https://proxy.golang.org,direct
+            GOSUMDB=sum.golang.org
+          cache-from: type=gha,scope=zpika-image
+          cache-to: type=gha,scope=zpika-image,mode=max

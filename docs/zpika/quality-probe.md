@@ -62,14 +62,32 @@ ordinary gateway endpoints retain their existing behavior.
 
 ## Local candy benchmark
 
-`tools/candy_probe.py` contains the question, an exhaustive local solver, strict
-answer grading and a standard-library client for the quality-probe endpoint.
-It never contacts Manxue or a remote judge. Run `python3 tools/candy_probe.py`
-to verify the answer locally, and `python3 -m unittest discover -s tools -p
-test_candy_probe.py` to check the grading rules. The minimum is 21, uniquely
-achieved at that total by choosing 9 round and 12 star candies. Only an exact
-integer in a certified complete answer is scored; malformed answers and
-incomplete/error streams remain unknown. The client performs one fixed-account
-request without retries, migrations, notifications or public history writes.
-Callers must reserve any shared upstream account capacity across independent
-installations before issuing a real request, and must not refresh cloned tokens.
+`tools/candy_probe.py` uses the original fixed question and delivery contract
+from ranxi2001/sub2api production commit
+`06958da715c205487703037cc40f4209892236b4`, `pelican_scheduled.go`, and ports
+its `candy_answer.go` local matcher. The expected answer is the configured
+constant `21`; no solver, external website, or judge model is needed.
+
+The matcher accepts unambiguous answers including `21`, `21个`, `二十一颗糖果`
+and `The answer is 21.`. It rejects `121`, `21或22`, `不是21`, split digits,
+decimals and contradictory text. Only certified complete, nonempty answers
+are graded. Transport failures, incomplete streams and empty output remain
+unknown. Test vectors are taken from ranxi's `candy_answer_test.go`.
+
+This is the builtin local candy path. Ranxi's general quality operations also
+support a separately configured LLM/Jev semantic judge; that path is not used
+here. Similarly, its optional repeated-429 degradation policy, model isolation,
+BPS and automatic recovery are not enabled. A wrong answer requires two more
+independent wrong answers before the caller labels it confirmed; mixed unknown
+or passed samples cannot confirm degradation. The original answer and complete
+status must remain in private evidence. No group writes are performed.
+
+Run `python3 -m unittest discover -s tools -p test_candy_probe.py` locally.
+The client makes a single fixed-account request to the selected Sub2API quality
+endpoint. Callers must reserve shared upstream capacity across installations,
+keep cloned token refresh disabled, and coordinate any recovery in progress.
+
+Sources:
+- https://github.com/ranxi2001/sub2api/blob/06958da715c205487703037cc40f4209892236b4/backend/internal/service/pelican_scheduled.go
+- https://github.com/ranxi2001/sub2api/blob/06958da715c205487703037cc40f4209892236b4/backend/internal/service/candy_answer.go
+- https://github.com/ranxi2001/sub2api/blob/06958da715c205487703037cc40f4209892236b4/docs/account-quality-operations.md

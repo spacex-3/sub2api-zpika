@@ -1,49 +1,51 @@
 #!/usr/bin/env python3
-"""Offline candy grading and a bounded client for the account quality endpoint.
+"""Local candy grading and a bounded client for the account quality endpoint.
 
 No Manxue, remote judge, or other site is contacted. Only the selected Sub2API
 administrator quality-probe endpoint receives a request. Tokens stay in memory.
 """
-import itertools
 import json
 import re
 import urllib.error
 import urllib.request
 
-PROMPT = """一个不透明的黑色袋子中有苹果、桃子、西瓜三种口味的糖果，数量如下：
-             苹果味  桃子味  西瓜味
-圆形           7       9       8
-五角星形       7       6       4
-取糖时不能看见或分辨口味，但可以通过手感区分圆形与五角星形，因此可以选择所取糖果的形状。需要在活动开始前决定取出的总数。
-最少取出多少个糖果，才能保证在最不利的口味分布下，取出的糖果中至少有一颗苹果味和一颗桃子味，并且这两颗糖果的形状不同？
-请自行推理，只输出最少数量的阿拉伯数字，不要解释、标点、单位或其他文字。"""
-BENCHMARK_VERSION = "candy-7-9-8-7-6-4-v1"
+# Adapted from ranxi2001/sub2api, production commit
+# 06958da715c205487703037cc40f4209892236b4:
+# backend/internal/service/pelican_scheduled.go and candy_answer.go.
+# This uses their builtin local matcher, not their optional LLM/Jev judge.
+PROMPT = """在一个黑色的袋子里放有三种口味的糖果，每种糖果有两种不同的形状（圆形和五角星形，不同的形状靠手感可以分辨）。现已知不同口味的糖和不同形状的数量统计如下表。参赛者需要在活动前决定摸出的糖果数目，那么，最少取出多少个糖果才能保证手中同时拥有不同形状的苹果味和桃子味的糖？（同时手中有圆形苹果味匹配五角星桃子味糖果，或者有圆形桃子味匹配五角星苹果味糖果都满足要求）
+苹果味 桃子味 西瓜味
+圆形 7 9 8
+五角星形 7 6 4
+
+只输出最终整数，不要解释。"""
+BENCHMARK_VERSION = "ranxi-builtin-candy-06958da7-v1"
+EXPECTED = 21
+ANSWER_PATTERN = re.compile(
+    r"^(?:(?:最终)?(?:答案|结果)(?:为|是)?[:：]?|(?:最少|至少)(?:需要)?(?:取出|抽取|摸出)?|(?:需要|取出|抽取|摸出))?"
+    r"(?:21|二十一)(?:个|颗|粒)?(?:糖果|糖)?(?:即可)?[。.!！]?$|"
+    r"^(?:(?:the)?answer(?:is|:)?|atleast)?21(?:candies)?[.!]?$"
+)
+SPLIT_NUMBER = re.compile(r"[0-9０-９][\s*_]+[0-9０-９]")
 
 
-def solve():
-    """Enumerate every feasible flavor allocation, then every shape strategy."""
-    capacities = (7, 9, 8, 7, 6, 4)
-    bad = set()
-    for a, p, w, sa, sp, sw in itertools.product(*(range(n + 1) for n in capacities)):
-        if not ((a > 0 and sp > 0) or (p > 0 and sa > 0)):
-            bad.add((a + p + w, sa + sp + sw))
-    safe = [(r + s, r, s) for r in range(25) for s in range(18) if (r, s) not in bad]
-    minimum = min(total for total, _, _ in safe)
-    return minimum, [(r, s) for total, r, s in safe if total == minimum]
-
-
-EXPECTED, STRATEGIES = solve()
-assert EXPECTED == 21 and (9, 12) in STRATEGIES
+def candy_answer_correct(output):
+    if SPLIT_NUMBER.search(output):
+        return False
+    cleaned = []
+    for char in output:
+        if char.isspace() or char in "*_`\"'“”":
+            continue
+        if "０" <= char <= "９":
+            char = chr(ord(char) - ord("０") + ord("0"))
+        cleaned.append(char.lower())
+    return ANSWER_PATTERN.fullmatch("".join(cleaned)) is not None
 
 
 def grade(text, completion):
-    """Only exact integer answers to a certified complete stream are scored."""
-    if not completion.get("complete") or completion.get("status") != "completed":
+    if not completion.get("complete") or completion.get("status") != "completed" or not text.strip():
         return "unknown"
-    answer = text.strip()
-    if not re.fullmatch(r"[0-9]{1,3}", answer):
-        return "unknown"
-    return "pass" if int(answer) == EXPECTED else "incorrect"
+    return "pass" if candy_answer_correct(text) else "incorrect"
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -92,5 +94,5 @@ def probe_account(base_url, admin_key, account_id, model="gpt-6.1-sol", effort="
 
 
 if __name__ == "__main__":
-    print(json.dumps({"benchmark": BENCHMARK_VERSION, "minimum": EXPECTED,
-                      "shape_strategies": STRATEGIES}, ensure_ascii=False))
+    print(json.dumps({"benchmark": BENCHMARK_VERSION, "expected_answer": EXPECTED,
+                      "judge": "ranxi builtin local matcher"}, ensure_ascii=False))

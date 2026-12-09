@@ -30,7 +30,7 @@ type QualityProbeInput struct {
 
 func (p QualityProbeInput) Validate() error {
 	if !qualityProbeModel.MatchString(p.ModelID) {
-		return errors.New("Invalid model_id")
+		return errors.New("invalid model_id")
 	}
 	if strings.TrimSpace(p.Prompt) == "" || len(p.Prompt) > 16<<10 || !utf8.ValidString(p.Prompt) {
 		return errors.New("prompt must contain 1–16384 UTF-8 bytes")
@@ -191,7 +191,7 @@ func (s *AccountTestService) runQualityProbe(c *gin.Context, account *Account, i
 		fail(qualityProbeContextCategory(ctx, "transport_error"), 0)
 		return
 	}
-	defer upstream.Body.Close()
+	defer func() { _ = upstream.Body.Close() }()
 	if upstream.StatusCode != http.StatusOK {
 		category := "upstream_error"
 		switch upstream.StatusCode {
@@ -238,9 +238,9 @@ func readQualityProbeStream(ctx context.Context, reader io.Reader, emit func(str
 		if line != "" {
 			if strings.HasPrefix(line, "data:") {
 				if data.Len() > 0 {
-					data.WriteByte('\n')
+					_ = data.WriteByte('\n')
 				}
-				data.WriteString(strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
+				_, _ = data.WriteString(strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
 			}
 			if data.Len() > 512<<10 {
 				result.Category = "stream_limit"

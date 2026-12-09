@@ -147,13 +147,24 @@ func (s *AccountTestService) runQualityProbe(c *gin.Context, account *Account, i
 		return
 	}
 	ctx := c.Request.Context()
-	// Use the ordinary provider (including distributed token refresh). Never
-	// expose provider errors: they can contain credentials or upstream bodies.
-	if s.openaiGatewayService == nil || s.openaiGatewayService.openAITokenProvider == nil {
-		fail("token_provider_unavailable", 0)
-		return
+	// Disabling refresh also makes quality probes safe for isolated snapshots:
+	// never rotate the original installation's shared OAuth credentials.
+	token := ""
+	var err error
+	if s.cfg != nil && !s.cfg.TokenRefresh.Enabled {
+		expires := account.GetCredentialAsTime("expires_at")
+		if expires == nil || time.Until(*expires) <= qualityProbeTimeout+time.Minute {
+			fail("credential_expired", 0)
+			return
+		}
+		token = account.GetOpenAIAccessToken()
+	} else {
+		if s.openaiGatewayService == nil || s.openaiGatewayService.openAITokenProvider == nil {
+			fail("token_provider_unavailable", 0)
+			return
+		}
+		token, err = s.openaiGatewayService.openAITokenProvider.GetAccessToken(ctx, account)
 	}
-	token, err := s.openaiGatewayService.openAITokenProvider.GetAccessToken(ctx, account)
 	if err != nil || token == "" {
 		fail("credential_unavailable", 0)
 		return

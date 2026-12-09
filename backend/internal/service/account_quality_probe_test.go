@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/stretchr/testify/require"
@@ -332,4 +333,28 @@ func TestQualityProbeProxyAndIdentity(t *testing.T) {
 	svc.QualityProbe(ctx, 42, QualityProbeInput{ModelID: "public-model", Prompt: "question", ReasoningEffort: "high"}, NewConcurrencyService(cache))
 	require.Contains(t, rec.Body.String(), `"complete":true`)
 	require.NotContains(t, rec.Body.String(), "private-")
+}
+
+func TestQualityProbeSnapshotNeverRefreshesCredentials(t *testing.T) {
+	for _, expired := range []bool{false, true} {
+		svc, account, cache := qualityProbeFixture()
+		svc.cfg = &config.Config{}
+		svc.openaiGatewayService = nil // Would fail if the refresh provider were used.
+		calls := 0
+		svc.httpUpstream = &qualityProbeUpstream{status: 200, stream: probeText + probeDone, inspect: func(*http.Request, string, int64) { calls++ }}
+		if expired {
+			account.Credentials["expires_at"] = time.Now().Add(-time.Hour).Format(time.RFC3339)
+		}
+		ctx, rec := newTestContext()
+		svc.QualityProbe(ctx, 42, QualityProbeInput{ModelID: "public-model", Prompt: "question", ReasoningEffort: "high"}, NewConcurrencyService(cache))
+		if expired {
+			require.Zero(t, calls)
+			require.Contains(t, rec.Body.String(), `"category":"credential_expired"`)
+		} else {
+			require.Equal(t, 1, calls)
+			require.Contains(t, rec.Body.String(), `"complete":true`)
+		}
+		require.Zero(t, cache.slots)
+		require.False(t, cache.leased)
+	}
 }

@@ -54,3 +54,8 @@ service: callers must verify recovery ownership before probing or migrating.
 No automatic migration is enabled by this change. Copies of production
 credentials must stay isolated from upstream access until their ownership
 has been explicitly assigned.
+
+When `TOKEN_REFRESH_ENABLED=false`, quality probes use only the stored access
+token and reject missing/near-expiry expiry metadata with `credential_expired`.
+They do not invoke the token provider or rotate shared refresh tokens. Other
+ordinary gateway endpoints retain their existing behavior.

@@ -59,3 +59,17 @@ When `TOKEN_REFRESH_ENABLED=false`, quality probes use only the stored access
 token and reject missing/near-expiry expiry metadata with `credential_expired`.
 They do not invoke the token provider or rotate shared refresh tokens. Other
 ordinary gateway endpoints retain their existing behavior.
+
+## Local candy benchmark
+
+`tools/candy_probe.py` contains the question, an exhaustive local solver, strict
+answer grading and a standard-library client for the quality-probe endpoint.
+It never contacts Manxue or a remote judge. Run `python3 tools/candy_probe.py`
+to verify the answer locally, and `python3 -m unittest discover -s tools -p
+test_candy_probe.py` to check the grading rules. The minimum is 21, uniquely
+achieved at that total by choosing 9 round and 12 star candies. Only an exact
+integer in a certified complete answer is scored; malformed answers and
+incomplete/error streams remain unknown. The client performs one fixed-account
+request without retries, migrations, notifications or public history writes.
+Callers must reserve any shared upstream account capacity across independent
+installations before issuing a real request, and must not refresh cloned tokens.

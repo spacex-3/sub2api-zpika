@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -68,30 +69,23 @@ type Account struct {
 	GroupIDs      []int64
 	Groups        []*Group
 
-	// model_mapping 热路径缓存（非持久化字段）
-	modelMappingCache               map[string]string
-	modelMappingCacheReady          bool
-	modelMappingCacheCredentialsPtr uintptr
-	modelMappingCacheRawPtr         uintptr
-	modelMappingCacheRawLen         int
-	modelMappingCacheRawSig         uint64
-	modelMappingCacheRuntimeVersion uint64
-	// modelMappingCacheShared 为 true 时缓存来自只读共享母本（见 PrepareSharedSnapshot），
-	// 指针、长度与运行时版本匹配即直接复用预解析结果，不计算签名。
-	modelMappingCacheShared bool
-
-	// header_overrides 热路径缓存（非持久化字段，同 model_mapping 缓存先例）
-	headerOverrideCache               map[string]string
-	headerOverrideCacheReady          bool
-	headerOverrideCacheCredentialsPtr uintptr
-	headerOverrideCacheRawPtr         uintptr
-	headerOverrideCacheRawLen         int
-	headerOverrideCacheRawSig         uint64
+	// Prepared before publication, never mutated by readers. Account is
+	// copied by value, so it must not embed a mutex or an atomic.Pointer.
+	preparedMapping     *accountMappingSnapshot
+	modelMappingCache   *accountMappingSnapshot
+	headerOverrideCache *accountMappingSnapshot
 }
 
 type OpenAIEndpointCapability string
 
 const openAILongContextBillingEnabledKey = "openai_long_context_billing_enabled"
+
+// OpenAIIgnoreDefaultServiceTierDowngradeExtraKey opts an OpenAI API-key account
+// into treating terminal "default" response service_tier echoes as
+// non-authoritative (matching the private ChatGPT/Codex OAuth backend contract).
+// Intended for API-key accounts backed by Codex relays or third-party Codex
+// upstreams so Fast/Ultrafast requests are not downgraded to Standard billing.
+const OpenAIIgnoreDefaultServiceTierDowngradeExtraKey = "openai_ignore_default_service_tier_downgrade"
 
 const (
 	OpenAIEndpointCapabilityChatCompletions OpenAIEndpointCapability = "chat_completions"
@@ -109,6 +103,9 @@ const (
 	// credentials["openai_capabilities"] 配置集。仅用于生图意图的 /v1/responses
 	// 调度，避免把请求调度到会在 forward 阶段被降级为 Chat Completions 的账号（#4417）。
 	OpenAIEndpointCapabilityResponses OpenAIEndpointCapability = "responses"
+	// OpenAIEndpointCapabilityCodexVideoRead 要求直连 OpenAI OAuth 凭据（具备 chatgpt_account_id，
+	// 排除 API Key / PAT / Agent Identity / 透传 / 影子账号）用于服务端 video_read 桥接。
+	OpenAIEndpointCapabilityCodexVideoRead OpenAIEndpointCapability = "codex_video_read"
 )
 
 const openAIEndpointCapabilitiesCredentialKey = "openai_capabilities"
@@ -702,44 +699,40 @@ func stringMappingFromRaw(raw any) map[string]string {
 	}
 }
 
+// Keep the parsed map and its identity together. Cache entries are immutable;
+// the lock only protects publication on unprepared accounts. Copies sharing
+// credentials use the same stripe without retaining credentials globally.
+type accountMappingSnapshot struct {
+	credentials, raw   uintptr
+	length             int
+	signature, version uint64
+	values             map[string]string
+}
+
+var accountMappingLocks [256]sync.Mutex
+
+func mappingLock(credentials uintptr) *sync.Mutex {
+	return &accountMappingLocks[(credentials>>4)&255]
+}
+
 func (a *Account) GetModelMapping() map[string]string {
-	runtimeVersion := xai.RuntimeModelMappingVersion()
-	credentialsPtr := mapPtr(a.Credentials)
-	rawMapping, _ := a.Credentials["model_mapping"].(map[string]any)
-	rawPtr := mapPtr(rawMapping)
-	rawLen := len(rawMapping)
-	rawSig := uint64(0)
-	rawSigReady := false
-
-	if a.modelMappingCacheReady &&
-		a.modelMappingCacheCredentialsPtr == credentialsPtr &&
-		a.modelMappingCacheRawPtr == rawPtr &&
-		a.modelMappingCacheRawLen == rawLen &&
-		a.modelMappingCacheRuntimeVersion == runtimeVersion {
-		if a.modelMappingCacheShared {
-			return a.modelMappingCache
-		}
-		rawSig = modelMappingSignature(rawMapping)
-		rawSigReady = true
-		if a.modelMappingCacheRawSig == rawSig {
-			return a.modelMappingCache
-		}
+	version := xai.RuntimeModelMappingVersion()
+	credentials := mapPtr(a.Credentials)
+	raw, _ := a.Credentials["model_mapping"].(map[string]any)
+	ptr := mapPtr(raw)
+	if c := a.preparedMapping; c != nil && c.credentials == credentials && c.raw == ptr && c.length == len(raw) && c.version == version {
+		return c.values
 	}
-
-	mapping := a.resolveModelMapping(rawMapping)
-	if !rawSigReady {
-		rawSig = modelMappingSignature(rawMapping)
+	sig := modelMappingSignature(raw)
+	mu := mappingLock(credentials)
+	mu.Lock()
+	defer mu.Unlock()
+	if c := a.modelMappingCache; c != nil && c.credentials == credentials && c.raw == ptr && c.length == len(raw) && c.version == version && c.signature == sig {
+		return c.values
 	}
-
-	a.modelMappingCache = mapping
-	a.modelMappingCacheReady = true
-	a.modelMappingCacheCredentialsPtr = credentialsPtr
-	a.modelMappingCacheRawPtr = rawPtr
-	a.modelMappingCacheRawLen = rawLen
-	a.modelMappingCacheRawSig = rawSig
-	a.modelMappingCacheRuntimeVersion = runtimeVersion
-	a.modelMappingCacheShared = false
-	return mapping
+	values := a.resolveModelMapping(raw)
+	a.modelMappingCache = &accountMappingSnapshot{credentials: credentials, raw: ptr, length: len(raw), signature: sig, version: version, values: values}
+	return values
 }
 
 // PrepareSharedSnapshot 预解析模型映射，并把账号标记为只读共享母本。
@@ -752,13 +745,19 @@ func (a *Account) PrepareSharedSnapshot() {
 	if a == nil {
 		return
 	}
+	a.preparedMapping = nil
 	a.GetModelMapping()
-	a.modelMappingCacheShared = true
+	a.preparedMapping = a.modelMappingCache
 }
 
 // SharedSnapshotCurrent 报告账号是否为 PrepareSharedSnapshot 处理过的母本，且其预解析结果对应当前的运行时模型映射版本。
 func (a *Account) SharedSnapshotCurrent() bool {
-	return a != nil && a.modelMappingCacheShared && a.modelMappingCacheRuntimeVersion == xai.RuntimeModelMappingVersion()
+	if a == nil || a.preparedMapping == nil {
+		return false
+	}
+	c := a.preparedMapping
+	raw, _ := a.Credentials["model_mapping"].(map[string]any)
+	return c.version == xai.RuntimeModelMappingVersion() && c.credentials == mapPtr(a.Credentials) && c.raw == mapPtr(raw) && c.length == len(raw)
 }
 
 func (a *Account) resolveModelMapping(rawMapping map[string]any) map[string]string {
@@ -1578,6 +1577,41 @@ func (a *Account) IsOpenAILongContextBillingEnabled() bool {
 	return ok && enabled
 }
 
+// IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled reports whether an OpenAI
+// API-key account explicitly ignores terminal "default" response service_tier
+// downgrades during billing.
+func (a *Account) IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled() bool {
+	if a == nil || !a.IsOpenAIApiKey() || a.Extra == nil {
+		return false
+	}
+	enabled, ok := a.Extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey].(bool)
+	if !ok || !enabled {
+		return false
+	}
+	return isCustomOpenAITierEndpoint(a.GetOpenAIBaseURL())
+}
+
+func isCustomOpenAITierEndpoint(baseURL string) bool {
+	endpoint, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || (endpoint.Scheme != "https" && endpoint.Scheme != "http") {
+		return false
+	}
+	host := strings.TrimSuffix(endpoint.Hostname(), ".")
+	return host != "" && !strings.EqualFold(host, "api.openai.com")
+}
+
+// IgnoresOpenAIDefaultServiceTierDowngrade reports whether terminal "default"
+// response service_tier values from this account's upstream are non-authoritative
+// for billing. ChatGPT/Codex OAuth-like credentials always use the private Codex
+// contract; OpenAI API-key credentials opt in explicitly when backed by a Codex
+// relay or third-party Codex upstream.
+func (a *Account) IgnoresOpenAIDefaultServiceTierDowngrade() bool {
+	if a == nil {
+		return false
+	}
+	return a.IsOpenAIOAuthLike() || a.IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled()
+}
+
 func (a *Account) IsAnthropic() bool {
 	return a.Platform == PlatformAnthropic
 }
@@ -2080,6 +2114,20 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 			a.Type == AccountTypeOAuth &&
 			!a.IsOpenAIPersonalAccessToken() &&
 			!a.IsOpenAIAgentIdentity()
+	case OpenAIEndpointCapabilityCodexVideoRead:
+		if a.Platform != PlatformOpenAI ||
+			a.Type != AccountTypeOAuth ||
+			a.IsOpenAIPersonalAccessToken() ||
+			a.IsOpenAIAgentIdentity() ||
+			a.IsOpenAIPassthroughEnabled() ||
+			a.IsShadow() ||
+			strings.TrimSpace(a.GetChatGPTAccountID()) == "" {
+			return false
+		}
+		if override := a.CodexVideoReadBridgeOverride(); override != nil && !*override {
+			return false
+		}
+		capability = OpenAIEndpointCapabilityChatCompletions
 	case OpenAIEndpointCapabilityResponses:
 		// Responses 支持状态由 accounts.extra 的自动探测标记决定，而非
 		// credentials 能力集。已探测确认不支持 /v1/responses 的 APIKey 上游

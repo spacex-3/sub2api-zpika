@@ -26,8 +26,8 @@ jobs:
         working-directory: backend
         run: >-
           go test -tags=unit -race -count=1
-          ./internal/service ./internal/handler/admin ./internal/repository ./internal/server/middleware ./internal/pkg/adminaccess
-          -run 'QualityProbe|AccountTestService|AcquireAccountSlot|RecoverAccountAfterSuccessfulTest|ScopedAdmin|AdminAuth'
+          ./internal/service ./internal/handler ./internal/handler/admin ./internal/repository ./internal/server/middleware ./internal/pkg/adminaccess
+          -run 'QualityProbe|AccountTestService|AcquireAccountSlot|RecoverAccountAfterSuccessfulTest|ScopedAdmin|AdminAuth|ConcurrentAccountMappingReaders|GatewayMessagesStickyRollback|GatewayCacheCompareAndRollback|OpenAIRefreshQuota|OpenAIQuotaRefresh|SetOpenAIOAuthErrorIfCredentialsUnchanged'
       - name: Vet
         working-directory: backend
         run: go vet -tags=unit ./internal/service ./internal/handler/admin ./internal/repository ./internal/server/middleware ./internal/pkg/adminaccess
@@ -56,7 +56,7 @@ jobs:
             org.opencontainers.image.source=https://github.com/spacex-3/sub2api-zpika
             org.opencontainers.image.revision=${{ github.sha }}
           build-args: |
-            VERSION=0.2.28-zpika
+            VERSION=0.2.30-zpika.1
             COMMIT=${{ github.sha }}
             GOPROXY=https://proxy.golang.org,direct
             GOSUMDB=sum.golang.org

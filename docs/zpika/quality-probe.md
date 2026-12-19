@@ -1,6 +1,8 @@
 # Administrator account quality probes
 
-Based on upstream v0.2.28 (`aa5d53fe81509314f371d53e3b3aa6495ac88b00`).
+Version `0.2.30-zpika.1` is based on upstream v0.2.30 (`bbdd6de93`) with
+fixes for concurrent account cache access (#9553), sticky session rollback
+(#9537) and revoked OAuth credentials on quota refresh (#9557).
 
 For complete Chinese request examples, SSE parsing, batch scheduling and upgrade
 notes, see [外部程序接入指南](external-integration.zh-CN.md) and the ready-to-send
